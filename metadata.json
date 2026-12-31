@@ -1,0 +1,6 @@
+{
+  "name": "ViralDossier — KI-TikTok Strategie & Produktions-Studio",
+  "description": "Ausführliches Strategie-Dossier, Nischen-Matrix, Live-Trend-Radar und KI-Produktions-Studio für virale KI-generierte TikTok-Videos im DACH- und globalen Markt.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
