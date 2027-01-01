@@ -23,14 +23,46 @@ const STORAGE_PLAN_KEY = 'viraldossier_plan_v1';
 const STORAGE_PACKS_KEY = 'viraldossier_packs_v1';
 const STORAGE_COMPLIANCE_KEY = 'viraldossier_compliance_v1';
 
-function loadStored<T>(key: string, fallback: T): T {
+function loadStoredArray<T>(
+  key: string,
+  fallback: T[],
+  validateItem?: (item: unknown) => item is T
+): T[] {
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return fallback;
+    if (!validateItem) return parsed as T[];
+    const valid = parsed.filter(validateItem);
+    if (parsed.length > 0 && valid.length === 0) return fallback;
+    return valid;
   } catch {
     return fallback;
   }
+}
+
+function isPlanItem(item: unknown): item is VideoPlanItem {
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    typeof (item as VideoPlanItem).day === 'number' &&
+    typeof (item as VideoPlanItem).status === 'string'
+  );
+}
+
+function isSavedPack(item: unknown): item is StudioProductionPack {
+  return (
+    typeof item === 'object' &&
+    item !== null &&
+    typeof (item as StudioProductionPack).id === 'string' &&
+    Array.isArray((item as StudioProductionPack).hooks) &&
+    Array.isArray((item as StudioProductionPack).scenes)
+  );
+}
+
+function isStringItem(item: unknown): item is string {
+  return typeof item === 'string';
 }
 
 export default function App() {
@@ -38,13 +70,13 @@ export default function App() {
   const [preselectedNiche, setPreselectedNiche] = useState<NicheFormat | null>(null);
 
   const [planItems, setPlanItems] = useState<VideoPlanItem[]>(() =>
-    loadStored<VideoPlanItem[]>(STORAGE_PLAN_KEY, INITIAL_30_DAY_PLAN)
+    loadStoredArray<VideoPlanItem>(STORAGE_PLAN_KEY, INITIAL_30_DAY_PLAN, isPlanItem)
   );
   const [savedPacks, setSavedPacks] = useState<StudioProductionPack[]>(() =>
-    loadStored<StudioProductionPack[]>(STORAGE_PACKS_KEY, [])
+    loadStoredArray<StudioProductionPack>(STORAGE_PACKS_KEY, [], isSavedPack)
   );
   const [checkedCompliance, setCheckedCompliance] = useState<string[]>(() =>
-    loadStored<string[]>(STORAGE_COMPLIANCE_KEY, ['c1'])
+    loadStoredArray<string>(STORAGE_COMPLIANCE_KEY, ['c1'], isStringItem)
   );
 
   useEffect(() => {

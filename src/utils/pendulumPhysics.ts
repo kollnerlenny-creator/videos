@@ -35,8 +35,8 @@ export function buildPendulumTrack(
   const subDt = stepSec / subSteps;
 
   // Start already mid-swing (in medias res hook!) rather than dead still at 0
-  let theta = 0.56;
-  let omega = 0.25;
+  let theta = 0.60;
+  let omega = 0.30;
   let maxOmega = 1.1;
 
   const raw: Array<{ theta: number; omega: number; alpha: number }> = [];
@@ -47,17 +47,17 @@ export function buildPendulumTrack(
     let lastAlpha = 0;
 
     for (let s = 0; s < subSteps; s++) {
-      // Smoothly escalating target peak angle across 4 stages (32° -> 50° -> 68° -> 81°!)
+      // Smoothly escalating target peak angle across 4 stages (38° -> 60° -> 83°!)
       const targetAngle =
         progress < 0.25
-          ? 0.56 + (progress / 0.25) * 0.24
+          ? 0.62 + (progress / 0.25) * 0.16
           : progress < 0.52
-            ? 0.8 + ((progress - 0.25) / 0.27) * 0.26
+            ? 0.78 + ((progress - 0.25) / 0.27) * 0.28
             : progress < 0.825
-              ? 1.06 + ((progress - 0.52) / 0.305) * 0.34
+              ? 1.06 + ((progress - 0.52) / 0.305) * 0.39
               : progress < 0.895
-                ? 1.42 // Dramatic high apex suspense during 3-2-1 countdown
-                : 1.44;
+                ? 1.45 // Dramatic high apex suspense during 3-2-1 countdown
+                : 1.46;
 
       // Exact energy-regulated human leg-pump torque (never overshoots!)
       let pump = 0;

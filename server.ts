@@ -62,10 +62,13 @@ async function startServer() {
   });
 
   // Serve pre-rendered January 2027 MP4 videos & poster images cleanly with Range support
-  const publicVideosDir = path.resolve(__dirname, 'public', 'videos');
+  const distVideosDir = path.resolve(__dirname, 'dist', 'videos');
+  const publicVideosDir = fs.existsSync(path.resolve(__dirname, 'public', 'videos'))
+    ? path.resolve(__dirname, 'public', 'videos')
+    : distVideosDir;
   app.use('/videos', express.static(publicVideosDir, { acceptRanges: true, maxAge: '1d' }));
 
-  // Direct verified MP4 download with explicit Content-Length & no-store (avoids iframe/cache truncation)
+  // Direct verified MP4 download with Range support, ftyp check, explicit Content-Length & nosniff
   app.get('/api/video/download/:day', async (req, res) => {
     const dayNum = Number(req.params.day);
     if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 14) {
@@ -79,17 +82,33 @@ async function startServer() {
       return;
     }
     try {
-      const stat = await fs.promises.stat(filePath);
+      const fh = await fs.promises.open(filePath, 'r');
+      try {
+        const header = Buffer.alloc(12);
+        await fh.read(header, 0, 12, 0);
+        if (header.toString('ascii', 4, 8) !== 'ftyp') {
+          res.status(500).json({ error: 'Video-Datei auf dem Server ist ungültig.' });
+          return;
+        }
+      } finally {
+        await fh.close();
+      }
       res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Content-Length', String(stat.size));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${tag}-viral-pov-3d-64s.mp4"`
       );
-      fs.createReadStream(filePath).pipe(res);
+      res.sendFile(filePath, { acceptRanges: true }, (err) => {
+        if (err && !res.headersSent) {
+          res.status(500).json({ error: 'Download fehlgeschlagen.' });
+        }
+      });
     } catch {
-      res.status(500).json({ error: 'Download fehlgeschlagen.' });
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Download fehlgeschlagen.' });
+      }
     }
   });
 
@@ -145,9 +164,9 @@ async function startServer() {
               '-level:v',
               '4.0',
               '-preset',
-              'veryfast',
+              'fast',
               '-crf',
-              '23',
+              '19',
               '-pix_fmt',
               'yuv420p',
               '-vsync',
@@ -203,7 +222,11 @@ async function startServer() {
           String(req.headers['x-episode-name'] ?? 'viral-pov')
             .replace(/[^a-zA-Z0-9_-]/g, '')
             .slice(0, 48) || 'viral-pov';
+        if (mp4Bytes.length < 40_000 || mp4Bytes.toString('ascii', 4, 8) !== 'ftyp') {
+          throw new Error('Generated MP4 missing ftyp header');
+        }
         res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Content-Length', String(mp4Bytes.length));
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('Content-Disposition', `attachment; filename="${safeNameHeader}.mp4"`);
@@ -484,6 +507,12 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && (req.path === '/' || req.path === '/index.html')) {
+        res.setHeader('Cache-Control', 'no-store, must-revalidate');
+      }
+      next();
+    });
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

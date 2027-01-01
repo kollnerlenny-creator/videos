@@ -15,15 +15,151 @@
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%276%27 fill=%27%231B3F8B%27/%3E%3Ctext x=%2716%27 y=%2722%27 text-anchor=%27middle%27 font-family=%27Georgia,serif%27 font-size=%2718%27 fill=%27white%27%3EV%3C/text%3E%3C/svg%3E"
+    />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,400;1,9..144,500&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <style>
+      html, body {
+        margin: 0;
+        background-color: #F6F6F4;
+        color: #111110;
+      }
+      #boot-fallback {
+        display: none;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        box-sizing: border-box;
+      }
+      #boot-fallback-card {
+        max-width: 560px;
+        width: 100%;
+        background: #FFFFFF;
+        border: 1px solid #E2E2DE;
+        padding: 28px;
+        box-sizing: border-box;
+      }
+      #boot-fallback-msg {
+        margin: 12px 0 18px;
+        padding: 12px;
+        background: #F6F6F4;
+        border: 1px solid #E2E2DE;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        color: #111110;
+      }
+      #boot-fallback button {
+        padding: 10px 16px;
+        background: #1B3F8B;
+        color: #FFFFFF;
+        border: 0;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        margin-right: 8px;
+      }
+      #boot-fallback button.secondary {
+        background: #FFFFFF;
+        color: #111110;
+        border: 1px solid #D4D4CE;
+      }
+    </style>
   </head>
   <body class="bg-[#F6F6F4] text-[#111110] antialiased selection:bg-[#1B3F8B] selection:text-white">
     <div id="root"></div>
+    <div id="boot-fallback" role="alert">
+      <div id="boot-fallback-card">
+        <div style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #1B3F8B;">
+          Lade-Hinweis
+        </div>
+        <h1 style="font-family: Georgia, serif; font-size: 26px; font-weight: 500; margin: 10px 0 8px;">
+          Die App konnte nicht gestartet werden.
+        </h1>
+        <p style="font-size: 14px; color: #5F5F5B; line-height: 1.5; margin: 0;">
+          Falls eine ältere Version zwischengespeichert wurde, lade die Vorschau einmal ohne Cache neu.
+        </p>
+        <div id="boot-fallback-msg">Warte auf App-Skripte...</div>
+        <div>
+          <button type="button" id="boot-reload-btn">Neu laden (ohne Cache)</button>
+          <button type="button" class="secondary" id="boot-reset-btn">Speicher zurücksetzen</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var errors = [];
+        var shown = false;
+        function isRootEmpty() {
+          var root = document.getElementById("root");
+          return !root || root.children.length === 0;
+        }
+        function showFallback(reason) {
+          if (!isRootEmpty()) return;
+          var box = document.getElementById("boot-fallback");
+          var msg = document.getElementById("boot-fallback-msg");
+          if (!box || !msg) return;
+          box.style.display = "flex";
+          msg.textContent = reason || errors.join("\n") || "Keine Rückmeldung von /src/main.tsx nach 6 Sekunden.";
+          shown = true;
+        }
+        var hideTimer = null;
+        function hideIfMounted() {
+          if (!isRootEmpty()) {
+            var box = document.getElementById("boot-fallback");
+            if (box) box.style.display = "none";
+            if (hideTimer !== null) {
+              window.clearInterval(hideTimer);
+              hideTimer = null;
+            }
+          }
+        }
+        window.addEventListener("error", function (ev) {
+          var target = ev.target;
+          if (target && target !== window && (target.tagName === "SCRIPT" || target.tagName === "LINK")) {
+            var url = target.src || target.href || "Unbekannte Ressource";
+            if (url.indexOf("fonts.googleapis") === -1 && url.indexOf("fonts.gstatic") === -1 && url.indexOf("html2canvas") === -1) {
+              errors.push("Datei konnte nicht geladen werden: " + url);
+              showFallback();
+            }
+            return;
+          }
+          var detail = (ev.message || "Skriptfehler") + (ev.filename ? " (" + ev.filename + ":" + (ev.lineno || 0) + ")" : "");
+          errors.push(detail);
+          showFallback();
+        }, true);
+        window.addEventListener("unhandledrejection", function (ev) {
+          var r = ev.reason;
+          errors.push("Promise-Fehler: " + (r && r.message ? r.message : String(r)));
+          showFallback();
+        });
+        document.getElementById("boot-reload-btn").addEventListener("click", function () {
+          window.location.replace(window.location.pathname + "?r=" + Date.now());
+        });
+        document.getElementById("boot-reset-btn").addEventListener("click", function () {
+          try {
+            window.localStorage.removeItem("viraldossier_plan_v1");
+            window.localStorage.removeItem("viraldossier_packs_v1");
+            window.localStorage.removeItem("viraldossier_compliance_v1");
+          } catch (e) {}
+          window.location.replace(window.location.pathname + "?r=" + Date.now());
+        });
+        window.setTimeout(function () {
+          if (isRootEmpty() && !shown) showFallback();
+        }, 6000);
+        hideTimer = window.setInterval(hideIfMounted, 400);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

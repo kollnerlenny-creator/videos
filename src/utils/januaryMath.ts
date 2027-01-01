@@ -77,14 +77,15 @@ export function sampleEpisodeState(
 
   if (curve === 'ascent_drop') {
     if (progress < 0.25) {
-      const u = easeInOutCubic(progress / 0.25);
-      metricValue = lerp(startValue, lerp(startValue, peakValue, 0.12), u);
-      intensity = lerp(0.14, 0.34, u);
-      speedNorm = lerp(0.22, 0.38, u);
-      tiltAngleDeg = lerp(4, -8, u);
+      const lin = progress / 0.25;
+      const u = lerp(Math.pow(lin, 0.72), easeInOutCubic(lin), 0.35);
+      metricValue = lerp(startValue, lerp(startValue, peakValue, 0.14), u);
+      intensity = lerp(0.22, 0.38, u);
+      speedNorm = lerp(0.32, 0.42, u);
+      tiltAngleDeg = lerp(-12, -10, u);
     } else if (progress < 0.52) {
       const u = easeInOutCubic((progress - 0.25) / 0.27);
-      metricValue = lerp(lerp(startValue, peakValue, 0.12), lerp(startValue, peakValue, 0.42), u);
+      metricValue = lerp(lerp(startValue, peakValue, 0.14), lerp(startValue, peakValue, 0.42), u);
       intensity = lerp(0.34, 0.62, u);
       speedNorm = lerp(0.32, 0.56, u);
       tiltAngleDeg = lerp(-8, -18, u);
@@ -101,17 +102,37 @@ export function sampleEpisodeState(
       speedNorm = 0.14;
       tiltAngleDeg = -30 + Math.sin(clampedTime * 4.5) * 3;
     } else if (progress < 0.96) {
-      const u = (progress - 0.895) / 0.065;
-      metricValue = lerp(peakValue, endValue, easeInQuad(u));
-      intensity = 1.0;
-      speedNorm = lerp(0.72, 1.0, easeOutCubic(u));
-      tiltAngleDeg = lerp(-26, 56, easeInQuad(u));
+      const u = (progress - 0.895) / 0.065; // 57.28s -> 61.44s: climb over -90° to 180° upside-down apex (60.1s) & begin back dive
+      if (episode.day === 1) {
+        metricValue =
+          u < 0.68
+            ? lerp(peakValue, 1085, easeOutCubic(u / 0.68))
+            : lerp(1085, 860, easeInQuad((u - 0.68) / 0.32));
+        intensity = 1.0;
+        speedNorm = lerp(0.88, 0.96, Math.sin(u * Math.PI));
+        tiltAngleDeg = lerp(-26, 205, easeInOutCubic(u));
+      } else {
+        metricValue = lerp(peakValue, endValue, easeInQuad(u));
+        intensity = 1.0;
+        speedNorm = lerp(0.72, 1.0, easeOutCubic(u));
+        tiltAngleDeg = lerp(-26, 56, easeInQuad(u));
+      }
     } else {
-      const u = (progress - 0.96) / 0.04;
-      metricValue = lerp(endValue, endValue * 0.92, u);
-      intensity = lerp(1.0, 0.52, u);
-      speedNorm = lerp(0.95, 0.2, easeOutCubic(u));
-      tiltAngleDeg = lerp(52, 8, easeOutCubic(u));
+      const u = (progress - 0.96) / 0.04; // 61.44s -> 64.00s: vertical dive -> 360° nadir (63.1s, 58m) -> 185m coast
+      if (episode.day === 1) {
+        metricValue =
+          u < 0.65
+            ? lerp(860, 58, easeInQuad(u / 0.65))
+            : lerp(58, endValue, easeOutCubic((u - 0.65) / 0.35));
+        intensity = lerp(1.0, 0.72, u);
+        speedNorm = lerp(1.0, 0.55, u);
+        tiltAngleDeg = lerp(205, 360, easeInOutCubic(u));
+      } else {
+        metricValue = lerp(endValue, endValue * 0.92, u);
+        intensity = lerp(1.0, 0.58, u);
+        speedNorm = lerp(0.95, 0.35, easeOutCubic(u));
+        tiltAngleDeg = lerp(52, 8, easeOutCubic(u));
+      }
     }
   } else if (curve === 'steep_drop') {
     if (progress < 0.25) {
@@ -228,6 +249,9 @@ export function sampleEpisodeState(
   } else if (progress < 0.895) {
     activeOverlay = '';
     overlayOpacity = 0;
+  } else if (episode.day === 1 && progress >= 0.968) {
+    activeOverlay = 'SURVIVED THE 360°?!';
+    overlayOpacity = progress < 0.978 ? (progress - 0.968) / 0.01 : 1;
   } else {
     activeOverlay = episode.payoffOverlay;
     overlayOpacity = progress < 0.91 ? (progress - 0.895) / 0.015 : 1;

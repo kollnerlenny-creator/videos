@@ -3,7 +3,36 @@ import { Download, Pause, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react
 import type { JanuaryEpisode } from '../types/videoStudio';
 import { renderEpisodeWavBytes, synthesizeEpisodeAudio } from '../utils/audioSynth';
 import { formatMetricWithUnit, sampleEpisodeState } from '../utils/januaryMath';
-import { createPov3DController, type Pov3DController } from '../utils/pov3dEngine';
+import { createPov3DController, type CityPhotoAssets, type Pov3DController } from '../utils/pov3dEngine';
+import brickFacadeUrl from '../assets/images/nyc_brick_facade_1798795213849.jpg';
+import glassFacadeUrl from '../assets/images/nyc_glass_facade_1798795212959.jpg';
+import stoneFacadeUrl from '../assets/images/nyc_stone_facade_1798795212666.jpg';
+import rooftopUrl from '../assets/images/nyc_rooftop_aerial_1798795213264.jpg';
+import duskHorizonUrl from '../assets/images/nyc_dusk_horizon_1798795216369.jpg';
+import parkGrassUrl from '../assets/images/nyc_park_ground_1798795216049.jpg';
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function loadManhattanPhotoAssets(): Promise<CityPhotoAssets> {
+  const [brickFacade, glassFacade, stoneFacade, rooftop, duskHorizon, parkGrass] =
+    await Promise.all([
+      loadHtmlImage(brickFacadeUrl),
+      loadHtmlImage(glassFacadeUrl),
+      loadHtmlImage(stoneFacadeUrl),
+      loadHtmlImage(rooftopUrl),
+      loadHtmlImage(duskHorizonUrl),
+      loadHtmlImage(parkGrassUrl),
+    ]);
+  return { brickFacade, glassFacade, stoneFacade, rooftop, duskHorizon, parkGrass };
+}
 
 interface LivePovCanvasProps {
   episode: JanuaryEpisode;
@@ -67,6 +96,7 @@ export function LivePovCanvas({
   // Mount isolated Three.js WebGL controller whenever episode changes
   useEffect(() => {
     isMountedRef.current = true;
+    let cancelled = false;
     stopAudio();
     stopLoops();
     setIsPlaying(false);
@@ -76,22 +106,31 @@ export function LivePovCanvas({
     const hudCanvas = hudCanvasRef.current;
     if (!glCanvas || !hudCanvas) return;
 
-    let ctrl: Pov3DController | null = null;
-    try {
-      ctrl = createPov3DController(glCanvas, hudCanvas, episode, width, height);
-      controllerRef.current = ctrl;
-      // Start preview on dramatic high-altitude Stage 3 frame
-      const previewT = Math.min(40, episode.durationSec * 0.62);
-      pauseTimeRef.current = previewT;
-      setCurrentTime(previewT);
-      ctrl.renderAt(previewT);
-    } catch {
-      setWebglError(
-        '3D-WebGL konnte in diesem Browser nicht gestartet werden. Nutze den MP4-Player.'
-      );
+    const mountController = (photoAssets?: CityPhotoAssets) => {
+      if (cancelled) return;
+      controllerRef.current?.dispose();
+      try {
+        const ctrl = createPov3DController(glCanvas, hudCanvas, episode, width, height, photoAssets);
+        controllerRef.current = ctrl;
+        const previewT = Math.min(40, episode.durationSec * 0.62);
+        pauseTimeRef.current = previewT;
+        setCurrentTime(previewT);
+        ctrl.renderAt(previewT);
+      } catch {
+        setWebglError(
+          '3D-WebGL konnte in diesem Browser nicht gestartet werden. Nutze den MP4-Player.'
+        );
+      }
+    };
+
+    if (episode.day === 1) {
+      void loadManhattanPhotoAssets().then((assets) => mountController(assets));
+    } else {
+      mountController();
     }
 
     return () => {
+      cancelled = true;
       isMountedRef.current = false;
       stopAudio();
       stopLoops();
@@ -204,8 +243,11 @@ export function LivePovCanvas({
     a.download = `tag-${String(episode.day).padStart(2, '0')}-${episode.id}-tonspur.wav`;
     document.body.appendChild(a);
     a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    // Keep Blob URL alive long enough for large WAV downloads to finish writing
+    window.setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 60_000);
   };
 
   const handleExportVideo = async () => {
@@ -240,7 +282,7 @@ export function LivePovCanvas({
         compCtx.drawImage(hudCanvas, 0, 0, width, height);
       };
 
-      const videoStream = compCanvas.captureStream(24);
+      const videoStream = compCanvas.captureStream(30);
       const Ctx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext })
@@ -272,8 +314,8 @@ export function LivePovCanvas({
 
       const recorder = new MediaRecorder(combinedStream, {
         mimeType,
-        videoBitsPerSecond: 3_600_000,
-        audioBitsPerSecond: 160_000,
+        videoBitsPerSecond: 2_400_000,
+        audioBitsPerSecond: 128_000,
       });
 
       const chunks: BlobPart[] = [];
@@ -343,6 +385,10 @@ export function LivePovCanvas({
         body: webmBlob,
       });
 
+      if (resp.status === 413) {
+        setExportStatus('Die aufgenommene Datei war zu groß für den Upload (Limit 32 MB). Bitte kürzere Szene testen.');
+        return;
+      }
       const contentType = resp.headers.get('content-type') ?? '';
       if (!resp.ok || !contentType.includes('video/mp4')) {
         let msg = 'MP4-Konvertierung fehlgeschlagen.';
@@ -356,9 +402,16 @@ export function LivePovCanvas({
         return;
       }
 
+      const expectedLen = Number(resp.headers.get('content-length') ?? '0');
       const mp4Blob = await resp.blob();
-      if (mp4Blob.size < 40_000) {
-        setExportStatus('Export abgebrochen: erzeugte Datei war unvollständig.');
+      const head = new Uint8Array(await mp4Blob.slice(0, 12).arrayBuffer());
+      const boxType = String.fromCharCode(head[4], head[5], head[6], head[7]);
+      if (
+        mp4Blob.size < 40_000 ||
+        (expectedLen > 0 && mp4Blob.size !== expectedLen) ||
+        boxType !== 'ftyp'
+      ) {
+        setExportStatus('Export abgebrochen: erzeugte MP4-Datei war unvollständig.');
         return;
       }
 
@@ -368,8 +421,10 @@ export function LivePovCanvas({
       a.download = `tag-${String(episode.day).padStart(2, '0')}-${episode.id}-3d-64s.mp4`;
       document.body.appendChild(a);
       a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+      window.setTimeout(() => {
+        a.remove();
+        URL.revokeObjectURL(url);
+      }, 60_000);
       setExportStatus(
         `Fertig! Geprüfte MP4 (${(mp4Blob.size / (1024 * 1024)).toFixed(1)} MB) wurde heruntergeladen.`
       );

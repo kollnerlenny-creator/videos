@@ -29,8 +29,28 @@ import { LivePovCanvas } from './LivePovCanvas';
 
 type StudioSection = 'library' | 'editor' | 'strategy' | 'account';
 
+const PROFILE_AVATAR_URL = '/src/assets/images/tiktok_pov_avatar_1798724722466.jpg';
+
+const PROFILE_BIO_OPTIONS = [
+  {
+    id: 'bio-en-main',
+    label: 'Global / Englisch (Empfohlen · max. RPM)',
+    text: "Don't look down 😳👇 Daily 3D POV simulations (AI-generated)",
+  },
+  {
+    id: 'bio-en-challenge',
+    label: 'Global / Challenge-Hook',
+    text: 'How high before you let go? 👀 Daily 3D POV drops (AI)',
+  },
+  {
+    id: 'bio-de',
+    label: 'Deutsch / DACH',
+    text: 'Nicht nach unten schauen 😳👇 Tägliche 3D POV-Drops (KI)',
+  },
+];
+
 // Episodes freshly pre-rendered as 64s Three.js 3D WebGL H.264/AAC MP4 files (English HUD)
-const PRE_RENDERED_3D_DAYS = new Set<number>([1, 2, 3, 7]);
+const PRE_RENDERED_3D_DAYS = new Set<number>([1, 2, 3, 7, 8]);
 
 const SUB_FORMATS: Array<'Alle' | PovSubFormat> = [
   'Alle',
@@ -94,6 +114,8 @@ export function VideoStudioView() {
   const [selectedId, setSelectedId] = useState<string>(JANUARY_EPISODES_1_14[0].id);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [playerMode, setPlayerMode] = useState<'mp4' | 'live'>('mp4');
+  const [downloadingDay, setDownloadingDay] = useState<number | null>(null);
+  const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
 
   const [draftEpisode, setDraftEpisode] = useState<JanuaryEpisode>(
     JANUARY_EPISODES_1_14[0]
@@ -111,27 +133,183 @@ export function VideoStudioView() {
     return JANUARY_EPISODES_1_14.filter((ep) => ep.subFormat === formatFilter);
   }, [formatFilter]);
 
-  const handleCopyCaption = async (ep: JanuaryEpisode) => {
+  const handleCopyText = async (key: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(formatEpisodeCaptionPack(ep));
-      setCopiedId(ep.id);
+      await navigator.clipboard.writeText(text);
+      setCopiedId(key);
       window.setTimeout(() => setCopiedId(null), 2000);
     } catch {
       // Ignore clipboard permission errors
     }
   };
 
-  const handleDownloadWav = (ep: JanuaryEpisode) => {
-    const wavBytes = renderEpisodeWavBytes(ep, 44100);
-    const blob = new Blob([wavBytes as BlobPart], { type: 'audio/wav' });
+  const handleCopyCaption = async (ep: JanuaryEpisode) => {
+    await handleCopyText(ep.id, formatEpisodeCaptionPack(ep));
+  };
+
+  const handleDownloadAvatar = async () => {
+    try {
+      const resp = await fetch(PROFILE_AVATAR_URL, { cache: 'no-store' });
+      if (!resp.ok) throw new Error('Bild konnte nicht geladen werden.');
+      const blob = await resp.blob();
+      triggerBlobDownload(blob, 'tiktok-pov-profilbild.jpg');
+    } catch {
+      // Fallback: open direct link if fetch fails
+      const a = document.createElement('a');
+      a.href = PROFILE_AVATAR_URL;
+      a.download = 'tiktok-pov-profilbild.jpg';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+  };
+
+  const hasValidMp4Header = async (blob: Blob): Promise<boolean> => {
+    if (blob.size < 40_000) return false;
+    const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+    const boxType = String.fromCharCode(head[4], head[5], head[6], head[7]);
+    return boxType === 'ftyp';
+  };
+
+  const triggerBlobDownload = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tag-${String(ep.day).padStart(2, '0')}-${ep.id}-tonspur.wav`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    // Keep object URL alive long enough for large downloads to finish writing to disk
+    window.setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 60_000);
+  };
+
+  const fetchMp4ViaRanges = async (url: string, dayLabel: string): Promise<Blob> => {
+    const probe = await fetch(url, {
+      headers: { Range: 'bytes=0-0' },
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (probe.status !== 206 && probe.status !== 200) {
+      throw new Error(`Server meldete HTTP ${probe.status}.`);
+    }
+    const contentRange = probe.headers.get('content-range') ?? '';
+    const match = contentRange.match(/\/(\d+)$/);
+    const totalBytes = match ? Number(match[1]) : Number(probe.headers.get('content-length') ?? '0');
+    if (!Number.isFinite(totalBytes) || totalBytes < 40_000) {
+      throw new Error('Dateigröße konnte nicht ermittelt werden.');
+    }
+    const chunkSize = 6 * 1024 * 1024; // 6 MiB stays well below proxy response limits
+    const parts: Blob[] = [];
+    for (let start = 0; start < totalBytes; start += chunkSize) {
+      const end = Math.min(totalBytes - 1, start + chunkSize - 1);
+      const pct = Math.round(((end + 1) / totalBytes) * 100);
+      setDownloadStatus(`Lade MP4 für Tag ${dayLabel} (${pct}%) ...`);
+      const r = await fetch(url, {
+        headers: { Range: `bytes=${start}-${end}` },
+        cache: 'no-store',
+        credentials: 'same-origin',
+      });
+      if (r.status !== 206 && !(start === 0 && end === totalBytes - 1 && r.status === 200)) {
+        throw new Error(`Server meldete HTTP ${r.status}.`);
+      }
+      const ct = (r.headers.get('content-type') ?? '').toLowerCase();
+      if (ct.includes('text/html')) {
+        throw new Error('Proxy hat die Videodatei durch HTML ersetzt.');
+      }
+      const chunk = await r.blob();
+      const expected = end - start + 1;
+      if (chunk.size !== expected) {
+        throw new Error(`Unvollständiges Teilstück (${chunk.size} statt ${expected} Bytes).`);
+      }
+      parts.push(chunk);
+    }
+    const assembled = new Blob(parts, { type: 'video/mp4' });
+    if (assembled.size !== totalBytes) {
+      throw new Error(`Download war unvollständig (${assembled.size} statt ${totalBytes} Bytes).`);
+    }
+    return assembled;
+  };
+
+  const handleDownloadMp4 = async (ep: JanuaryEpisode) => {
+    if (downloadingDay !== null) return;
+    const dayLabel = String(ep.day).padStart(2, '0');
+    const tag = `tag-${dayLabel}`;
+    const filename = `${tag}-${ep.id}-3d-64s.mp4`;
+    setDownloadingDay(ep.day);
+    setDownloadStatus(`Lade geprüfte MP4 für Tag ${dayLabel} ...`);
+    try {
+      const candidates = [`/api/video/download/${ep.day}`, ep.videoUrl];
+      let verifiedBlob: Blob | null = null;
+      let lastError = 'Download fehlgeschlagen.';
+      for (const candidateUrl of candidates) {
+        try {
+          // Use Range-chunked download first so large MP4s never hit Cloud Run's 32 MiB response limit
+          const rawBlob = await fetchMp4ViaRanges(candidateUrl, dayLabel);
+          if (!(await hasValidMp4Header(rawBlob))) {
+            lastError = 'Die empfangene Datei hat keinen gültigen MP4-Header.';
+            continue;
+          }
+          verifiedBlob = rawBlob;
+          break;
+        } catch (rangeErr) {
+          lastError = rangeErr instanceof Error ? rangeErr.message : 'Netzwerkfehler beim Laden.';
+          // Fallback to single GET if Range is unsupported
+          try {
+            const resp = await fetch(candidateUrl, {
+              cache: 'no-store',
+              credentials: 'same-origin',
+            });
+            if (!resp.ok) {
+              lastError = `Server meldete HTTP ${resp.status}.`;
+              continue;
+            }
+            const ct = (resp.headers.get('content-type') ?? '').toLowerCase();
+            if (ct.includes('text/html')) {
+              lastError = 'Anmeldung oder Proxy hat die Videodatei durch HTML ersetzt.';
+              continue;
+            }
+            const expectedLen = Number(resp.headers.get('content-length') ?? '0');
+            const rawBlob = await resp.blob();
+            if (expectedLen > 0 && rawBlob.size !== expectedLen) {
+              lastError = `Download war unvollständig (${rawBlob.size} statt ${expectedLen} Bytes).`;
+              continue;
+            }
+            if (!(await hasValidMp4Header(rawBlob))) {
+              lastError = 'Die empfangene Datei hat keinen gültigen MP4-Header.';
+              continue;
+            }
+            verifiedBlob = rawBlob.type === 'video/mp4'
+              ? rawBlob
+              : new Blob([rawBlob], { type: 'video/mp4' });
+            break;
+          } catch (err) {
+            lastError = err instanceof Error ? err.message : 'Netzwerkfehler beim Laden.';
+          }
+        }
+      }
+      if (!verifiedBlob) {
+        setDownloadStatus(`${lastError} Bitte erneut versuchen.`);
+        return;
+      }
+      triggerBlobDownload(verifiedBlob, filename);
+      setDownloadStatus(
+        `Geprüfte MP4 gestartet: ${filename} (${(verifiedBlob.size / (1024 * 1024)).toFixed(1)} MB).`
+      );
+    } finally {
+      setDownloadingDay(null);
+    }
+  };
+
+  const handleDownloadWav = (ep: JanuaryEpisode) => {
+    const wavBytes = renderEpisodeWavBytes(ep, 44100);
+    const blob = new Blob([wavBytes as BlobPart], { type: 'audio/wav' });
+    const filename = `tag-${String(ep.day).padStart(2, '0')}-${ep.id}-tonspur.wav`;
+    triggerBlobDownload(blob, filename);
+    setDownloadStatus(
+      `WAV-Tonspur gestartet: ${filename} (${(blob.size / (1024 * 1024)).toFixed(1)} MB).`
+    );
   };
 
   const handleOpenInEditor = (ep: JanuaryEpisode) => {
@@ -176,7 +354,7 @@ export function VideoStudioView() {
             </h1>
             <p className="text-[15.5px] leading-relaxed text-[#4F4F4B]">
               Alle <strong>Video-Texte, HUDs, Captions &amp; Hashtags sind auf Englisch</strong> für
-              maximale weltweite For-You-Reichweite. <strong>Tag 01, 02, 03 &amp; 07</strong> liegen
+              maximale weltweite For-You-Reichweite. <strong>Tag 01, 02, 03, 07 &amp; 08</strong> liegen
               direkt als fertige 64s-MP4-Dateien in echtem 3D bereit (alle 14 Szenen auch live im
               Studio renderbar) — für TikTok Creator Rewards (&gt;60 Sek.).
             </p>
@@ -193,7 +371,7 @@ export function VideoStudioView() {
               14 / 4
             </p>
             <p className="text-[12.5px] text-[#5F5F5B]">
-              Tag 01, 02, 03 &amp; 07 fertige MP4 · Alle 14 in 3D
+              Tag 01, 02, 03, 07 &amp; 08 fertige MP4 · Alle 14 in 3D
             </p>
           </div>
           <div className="bg-white border border-[#E2E2DE] p-4">
@@ -377,14 +555,17 @@ export function VideoStudioView() {
               {/* Export Actions */}
               <div className="flex flex-wrap gap-3 pt-2 border-t border-[#E2E2DE]">
                 {PRE_RENDERED_3D_DAYS.has(selectedEpisode.day) ? (
-                  <a
-                    href={`/api/video/download/${selectedEpisode.day}`}
-                    download={`tag-${String(selectedEpisode.day).padStart(2, '0')}-${selectedEpisode.id}-3d-64s.mp4`}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#1B3F8B] hover:bg-[#14306C] text-white text-[13.5px] font-medium rounded-sm min-h-[42px]"
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadMp4(selectedEpisode)}
+                    disabled={downloadingDay !== null}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-[#1B3F8B] hover:bg-[#14306C] disabled:opacity-60 text-white text-[13.5px] font-medium rounded-sm min-h-[42px] cursor-pointer"
                   >
                     <Download className="w-4 h-4" />
-                    3D MP4 herunterladen (64s)
-                  </a>
+                    {downloadingDay === selectedEpisode.day
+                      ? 'Lade & prüfe MP4 ...'
+                      : '3D MP4 herunterladen (64s)'}
+                  </button>
                 ) : (
                   <button
                     type="button"
@@ -430,6 +611,14 @@ export function VideoStudioView() {
                   Im Editor anpassen
                 </button>
               </div>
+              {downloadStatus && (
+                <p
+                  role="status"
+                  className="text-[12.5px] font-mono text-[#1B3F8B] bg-[#F1F4FA] border border-[#D4DDF0] px-3 py-2"
+                >
+                  {downloadStatus}
+                </p>
+              )}
             </div>
           </div>
 
@@ -508,14 +697,15 @@ export function VideoStudioView() {
 
                       <div className="flex items-center justify-between pt-2 border-t border-[#E2E2DE] text-[12.5px]">
                         {PRE_RENDERED_3D_DAYS.has(ep.day) ? (
-                          <a
-                            href={`/api/video/download/${ep.day}`}
-                            download={`tag-${String(ep.day).padStart(2, '0')}-${ep.id}-3d-64s.mp4`}
-                            className="inline-flex items-center gap-1.5 text-[#1B3F8B] hover:underline font-medium"
+                          <button
+                            type="button"
+                            onClick={() => void handleDownloadMp4(ep)}
+                            disabled={downloadingDay !== null}
+                            className="inline-flex items-center gap-1.5 text-[#1B3F8B] hover:underline disabled:opacity-60 font-medium cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
-                            MP4 (64s)
-                          </a>
+                            {downloadingDay === ep.day ? 'Lädt ...' : 'MP4 (64s)'}
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -976,24 +1166,109 @@ export function VideoStudioView() {
                 Sofort erkennbare POV-Nische
               </h3>
               <div className="space-y-3 text-[14px] text-[#4F4F4B]">
-                <div className="border border-[#E2E2DE] bg-[#F6F6F4] p-3.5 space-y-1">
-                  <p className="font-mono text-[11px] uppercase text-[#5F5F5B]">Handle-Ideen (Englisch / Global)</p>
-                  <p className="font-mono text-[#111110] font-medium">
-                    @infinite.heights.pov · @wouldyou.pov · @nobail.pov
-                  </p>
+                <div className="border border-[#E2E2DE] bg-[#F6F6F4] p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                  <div className="flex items-center gap-3 shrink-0">
+                    <img
+                      src={PROFILE_AVATAR_URL}
+                      alt="TikTok Profilbild Vorschau (Rund)"
+                      referrerPolicy="no-referrer"
+                      className="w-20 h-20 rounded-full object-cover border-2 border-[#111110] shadow-sm"
+                    />
+                    <img
+                      src={PROFILE_AVATAR_URL}
+                      alt="TikTok Profilbild Original (1:1)"
+                      referrerPolicy="no-referrer"
+                      className="w-16 h-16 rounded-sm object-cover border border-[#D4D4CE]"
+                    />
+                  </div>
+                  <div className="flex-1 space-y-2">
+                    <p className="font-mono text-[11px] uppercase text-[#5F5F5B]">
+                      Fertiges Profilbild (1:1 · Höhenangst-POV)
+                    </p>
+                    <p className="text-[13px] text-[#4F4F4B] leading-snug">
+                      1.000m-Schaukelblick mit echten Händen, Stahlketten und Sneakern über der Skyline — funktioniert auch als winziger 40px-Kreis auf der FYP.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadAvatar()}
+                      className="inline-flex items-center gap-2 bg-[#111110] hover:bg-[#1B3F8B] text-white font-mono text-[11px] uppercase tracking-wider px-3.5 py-2 transition-colors cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Profilbild herunterladen (.jpg)
+                    </button>
+                  </div>
                 </div>
-                <div className="border border-[#E2E2DE] bg-[#F6F6F4] p-3.5 space-y-1">
-                  <p className="font-mono text-[11px] uppercase text-[#5F5F5B]">Profilbild</p>
-                  <p>
-                    Hoher Kontrast (z. B. Frame aus Tag 01 Schaukel über Skyline bei 1.000 m),
-                    keine kleine Schrift — muss als 40px-Kreis sofort Höhenangst triggern.
+
+                <div className="border border-[#E2E2DE] bg-[#F6F6F4] p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-mono text-[11px] uppercase text-[#5F5F5B]">
+                      Anzeigename &amp; Handle-Ideen
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyText('name-main', "Don't Look Down POV")}
+                      className="inline-flex items-center gap-1 font-mono text-[10px] uppercase text-[#1B3F8B] hover:underline cursor-pointer"
+                    >
+                      {copiedId === 'name-main' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      Name kopieren
+                    </button>
+                  </div>
+                  <p className="text-[#111110] font-medium">
+                    Name: <span className="font-semibold">Don&apos;t Look Down POV</span>
                   </p>
+                  <div className="flex flex-wrap gap-2">
+                    {['@wouldyou.pov', '@infinite.heights.pov', '@nobail.pov', '@too.high.pov'].map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        onClick={() => void handleCopyText(`handle-${h}`, h)}
+                        className="inline-flex items-center gap-1.5 bg-white border border-[#D4D4CE] hover:border-[#1B3F8B] px-2.5 py-1 font-mono text-[12px] text-[#111110] cursor-pointer transition-colors"
+                      >
+                        {copiedId === `handle-${h}` ? (
+                          <Check className="w-3 h-3 text-emerald-700" />
+                        ) : (
+                          <Copy className="w-3 h-3 text-[#5F5F5B]" />
+                        )}
+                        {h}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="border border-[#E2E2DE] bg-[#F6F6F4] p-3.5 space-y-1">
-                  <p className="font-mono text-[11px] uppercase text-[#5F5F5B]">Bio-Vorlage (Englisch)</p>
-                  <p className="text-[#111110]">
-                    „Daily 3D POV simulations. How high before you jump? 👇 (3D &amp; AI-generated)“
+
+                <div className="border border-[#E2E2DE] bg-[#F6F6F4] p-3.5 space-y-2.5">
+                  <p className="font-mono text-[11px] uppercase text-[#5F5F5B]">
+                    Fertige TikTok-Bios (unter dem 80-Zeichen-Limit)
                   </p>
+                  {PROFILE_BIO_OPTIONS.map((bio) => (
+                    <div
+                      key={bio.id}
+                      className="bg-white border border-[#E2E2DE] p-2.5 flex items-start justify-between gap-3"
+                    >
+                      <div className="space-y-0.5">
+                        <p className="font-mono text-[10px] uppercase text-[#5F5F5B]">
+                          {bio.label} · {bio.text.length}/80 Zeichen
+                        </p>
+                        <p className="text-[#111110] font-medium">{bio.text}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyText(bio.id, bio.text)}
+                        className="shrink-0 inline-flex items-center gap-1 border border-[#D4D4CE] hover:border-[#1B3F8B] px-2.5 py-1 font-mono text-[10px] uppercase text-[#111110] cursor-pointer transition-colors"
+                      >
+                        {copiedId === bio.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-700" />
+                            Kopiert
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            Kopieren
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
             </article>
